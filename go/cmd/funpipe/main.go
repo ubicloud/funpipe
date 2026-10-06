@@ -3,7 +3,7 @@
 //
 //	funpipe [-allow FILE] [-log FILE] [HOST PORT | PATH]
 //	funpipe -pass SOCKET [HOST PORT | PATH]
-//	funpipe -listen SOCKET [-allow FILE] [-log FILE]
+//	funpipe -listen SOCKET [-uid UID] [-allow FILE] [-log FILE]
 //
 // With no destination it serves the stream multiplexer that mews and the
 // other clients speak. With one, in its arguments or in
@@ -57,6 +57,7 @@ func main() {
 	logTo := flag.String("log", "", "log to this file, not to syslog")
 	pass := flag.String("pass", "", "hand the session to the funpipe listening on this Unix socket")
 	listen := flag.String("listen", "", "serve the sessions handed to this Unix socket")
+	uid := flag.Int("uid", -1, "with -listen: serve only sessions passed by this uid")
 	flag.Parse()
 	if err := checkFlags(*pass, *listen, *allow, *logTo, flag.NArg()); err != nil {
 		fmt.Fprintln(os.Stderr, "funpipe:", err)
@@ -77,7 +78,7 @@ func main() {
 	}
 	s := &server.Server{Hook: hook(lg, *allow), Unix: *allow != ""}
 	if *listen != "" {
-		err = listenOn(*listen, s, lg)
+		err = listenOn(*listen, s, lg, *uid)
 	} else {
 		who := "a local user"
 		if c := strings.Fields(os.Getenv("SSH_CONNECTION")); len(c) >= 2 {

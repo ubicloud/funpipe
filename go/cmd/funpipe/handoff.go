@@ -56,8 +56,9 @@ func passOn(sock, dest string, in, out *os.File) int {
 
 // listenOn serves each session passed to sock on the descriptors it came
 // with. The socket is 0666: who may pass a session on is who can reach
-// its path.
-func listenOn(sock string, s *server.Server, lg *logger) error {
+// its path. With uid not -1, the passing process must also have that
+// uid (SO_PEERCRED).
+func listenOn(sock string, s *server.Server, lg *logger, uid int) error {
 	os.Remove(sock)
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
@@ -82,12 +83,26 @@ func listenOn(sock string, s *server.Server, lg *logger) error {
 			continue
 		}
 		delay = 0
-		go passedIn(c, s, lg, sock)
+		go passedIn(c, s, lg, sock, uid)
 	}
 }
 
-func passedIn(c *net.UnixConn, s *server.Server, lg *logger, sock string) {
+func passedIn(c *net.UnixConn, s *server.Server, lg *logger, sock string, uid int) {
 	defer c.Close()
+	if uid != -1 {
+		peer, err := peerUID(c)
+		if err != nil || peer != uid {
+			why := fmt.Sprintf("not uid %d", uid)
+			if err != nil {
+				why += ": " + err.Error()
+			}
+			lg.printf("session passed in at %s from uid %d refused: %s", sock, peer, why)
+			// The passing side learns only that it was refused, not
+			// which uid the listener admits.
+			fmt.Fprintln(c, "1 uid not admitted")
+			return
+		}
+	}
 	buf, oob := make([]byte, 4096), make([]byte, syscall.CmsgSpace(2*4))
 	c.SetReadDeadline(time.Now().Add(handoffTimeout))
 	n, oobn, _, _, err := c.ReadMsgUnix(buf, oob)

@@ -146,7 +146,7 @@ func relay(t *testing.T) (sock, dev, logTo string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go listenOn(sock, &server.Server{Hook: hook(lg, list), Unix: true}, lg)
+	go listenOn(sock, &server.Server{Hook: hook(lg, list), Unix: true}, lg, os.Getuid())
 	for i := 0; i < 100; i++ {
 		if _, err := os.Stat(sock); err == nil {
 			break
@@ -225,5 +225,29 @@ func TestCheckFlags(t *testing.T) {
 		if err := checkFlags(c.pass, c.listen, c.allow, c.log, c.nargs); (err == nil) != c.ok {
 			t.Errorf("%+v: %v", c, err)
 		}
+	}
+}
+
+// TestPassOtherUID: a listener for one uid refuses a session passed by another.
+func TestPassOtherUID(t *testing.T) {
+	dir := t.TempDir()
+	sock, list := filepath.Join(dir, "relay.sock"), filepath.Join(dir, "allow")
+	os.WriteFile(list, []byte("192.0.2.1 22\n"), 0o600)
+	lg, err := newLogger(filepath.Join(dir, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go listenOn(sock, &server.Server{Hook: hook(lg, list)}, lg, os.Getuid()+1)
+	for i := 0; i < 100; i++ {
+		if _, err := os.Stat(sock); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	inR, inW, _ := os.Pipe()
+	_, outW, _ := os.Pipe()
+	defer inW.Close()
+	if code := passOn(sock, "", inR, outW); code != 1 {
+		t.Errorf("a session from another uid: exit %d", code)
 	}
 }

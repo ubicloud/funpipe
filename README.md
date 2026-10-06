@@ -42,7 +42,9 @@ other program:
   SOCKET` on the far side of a gap sshd cannot cross, such as a container
   with no route to the destinations. The listener's `-allow` and `-log`
   apply; `-pass` takes neither. Whoever can reach the socket's path can
-  pass it a session, so its directory decides who may.
+  pass it a session, so its directory decides who may. As a second
+  check, `-listen -uid UID` serves only sessions passed by that uid
+  (`SO_PEERCRED`).
 - `go/server`: the server as a package, for programs of their own: a
   `Server` with the hook and, optionally, its own `Dial`. It serves Unix
   sockets only when its `Unix` field is set.
