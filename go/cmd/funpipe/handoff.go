@@ -55,16 +55,15 @@ func passOn(sock, dest string, in, out *os.File) int {
 }
 
 // listenOn serves each session passed to sock on the descriptors it came
-// with. The socket is 0666: who may pass a session on is who can reach
-// its path. With uid not -1, the passing process must also have that
-// uid (SO_PEERCRED).
-func listenOn(sock string, s *server.Server, lg *logger, uid int) error {
+// with. The socket has the given mode, and the passing process must have
+// uid uid (SO_PEERCRED), unless uid is -1.
+func listenOn(sock string, s *server.Server, lg *logger, uid int, mode os.FileMode) error {
 	os.Remove(sock)
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(sock, 0o666); err != nil {
+	if err := os.Chmod(sock, mode); err != nil {
 		return err
 	}
 	lg.printf("listening on %s", sock)

@@ -41,10 +41,10 @@ other program:
   what it asks for, over a Unix socket to a funpipe run with `-listen
   SOCKET` on the far side of a gap sshd cannot cross, such as a container
   with no route to the destinations. The listener's `-allow` and `-log`
-  apply; `-pass` takes neither. Whoever can reach the socket's path can
-  pass it a session, so its directory decides who may. As a second
-  check, `-listen -uid UID` serves only sessions passed by that uid
-  (`SO_PEERCRED`).
+  apply, and `-pass` takes neither. The listener's socket is 0600, unless
+  `-mode MODE` sets another mode. A process that passes it a session must
+  have the listener's uid, unless `-uid UID` names another
+  (`SO_PEERCRED`, so Linux only) or `-any-uid` turns the check off.
 - `go/server`: the server as a package, for programs of their own: a
   `Server` with the hook and, optionally, its own `Dial`. It serves Unix
   sockets only when its `Unix` field is set.

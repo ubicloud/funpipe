@@ -3,7 +3,7 @@
 //
 //	funpipe [-allow FILE] [-log FILE] [HOST PORT | PATH]
 //	funpipe -pass SOCKET [HOST PORT | PATH]
-//	funpipe -listen SOCKET [-uid UID] [-allow FILE] [-log FILE]
+//	funpipe -listen SOCKET [-uid UID | -any-uid] [-mode MODE] [-allow FILE] [-log FILE]
 //
 // With no destination it serves the stream multiplexer that mews and the
 // other clients speak. With one, in its arguments or in
@@ -25,7 +25,10 @@
 // funpipe listening there with -listen, which serves the session as its
 // own; -pass exits with its answer (handoff.go). The list and the log are
 // the listener's, so -pass refuses -allow and -log rather than ignore
-// them, and -listen refuses a destination.
+// them, and -listen refuses a destination. The listener's socket is 0600,
+// or MODE with -mode, and it serves only sessions passed by its own uid,
+// or by UID with -uid (SO_PEERCRED: Linux only, so elsewhere -listen
+// refuses every session). Only -any-uid turns the check off.
 package main
 
 import (
@@ -57,11 +60,26 @@ func main() {
 	logTo := flag.String("log", "", "log to this file, not to syslog")
 	pass := flag.String("pass", "", "hand the session to the funpipe listening on this Unix socket")
 	listen := flag.String("listen", "", "serve the sessions handed to this Unix socket")
-	uid := flag.Int("uid", -1, "with -listen: serve only sessions passed by this uid")
+	uid := flag.Int("uid", -1, "with -listen: serve only sessions passed by this uid, not by funpipe's own")
+	modeArg := flag.String("mode", "0600", "with -listen: the socket's mode, in octal")
+	anyUID := flag.Bool("any-uid", false, "with -listen: serve sessions passed by any uid")
 	flag.Parse()
 	if err := checkFlags(*pass, *listen, *allow, *logTo, flag.NArg()); err != nil {
 		fmt.Fprintln(os.Stderr, "funpipe:", err)
 		os.Exit(2)
+	}
+	set := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	mode, err := listenFlags(*listen, set, *uid, *modeArg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "funpipe:", err)
+		os.Exit(2)
+	}
+	switch {
+	case *anyUID:
+		*uid = -1
+	case !set["uid"]:
+		*uid = os.Geteuid()
 	}
 
 	dest := strings.Join(flag.Args(), " ")
@@ -78,7 +96,7 @@ func main() {
 	}
 	s := &server.Server{Hook: hook(lg, *allow), Unix: *allow != ""}
 	if *listen != "" {
-		err = listenOn(*listen, s, lg, *uid)
+		err = listenOn(*listen, s, lg, *uid, mode)
 	} else {
 		who := "a local user"
 		if c := strings.Fields(os.Getenv("SSH_CONNECTION")); len(c) >= 2 {
@@ -104,6 +122,24 @@ func checkFlags(pass, listen, allow, logTo string, nargs int) error {
 		return errors.New("-listen takes no destination: each session passed to it names its own")
 	}
 	return nil
+}
+
+// listenFlags tests -uid, -any-uid and -mode for compatibility, and
+// parses the mode.
+func listenFlags(listen string, set map[string]bool, uid int, mode string) (os.FileMode, error) {
+	switch {
+	case listen == "" && (set["uid"] || set["any-uid"] || set["mode"]):
+		return 0, errors.New("-uid, -any-uid and -mode are for -listen")
+	case set["uid"] && set["any-uid"]:
+		return 0, errors.New("-uid names one uid and -any-uid admits all: give one")
+	case set["uid"] && uid < 0:
+		return 0, fmt.Errorf("-uid %d: not a uid", uid)
+	}
+	m, err := strconv.ParseUint(mode, 8, 32)
+	if err != nil || m > 0o777 {
+		return 0, fmt.Errorf("-mode %s: not a mode in octal, such as 0660", mode)
+	}
+	return os.FileMode(m), nil
 }
 
 // serve serves one session on in and out: the multiplexer, or one stream

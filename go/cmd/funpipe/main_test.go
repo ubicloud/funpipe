@@ -146,7 +146,7 @@ func relay(t *testing.T) (sock, dev, logTo string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go listenOn(sock, &server.Server{Hook: hook(lg, list), Unix: true}, lg, os.Getuid())
+	go listenOn(sock, &server.Server{Hook: hook(lg, list), Unix: true}, lg, os.Getuid(), 0o600)
 	for i := 0; i < 100; i++ {
 		if _, err := os.Stat(sock); err == nil {
 			break
@@ -237,7 +237,7 @@ func TestPassOtherUID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go listenOn(sock, &server.Server{Hook: hook(lg, list)}, lg, os.Getuid()+1)
+	go listenOn(sock, &server.Server{Hook: hook(lg, list)}, lg, os.Getuid()+1, 0o600)
 	for i := 0; i < 100; i++ {
 		if _, err := os.Stat(sock); err == nil {
 			break
@@ -249,5 +249,85 @@ func TestPassOtherUID(t *testing.T) {
 	defer inW.Close()
 	if code := passOn(sock, "", inR, outW); code != 1 {
 		t.Errorf("a session from another uid: exit %d", code)
+	}
+}
+
+func TestListenFlags(t *testing.T) {
+	for _, c := range []struct {
+		listen string
+		set    string
+		uid    int
+		mode   string
+		want   os.FileMode
+		ok     bool
+	}{
+		{"s", "", -1, "0600", 0o600, true},
+		{"s", "uid mode", 1000, "660", 0o660, true},
+		{"s", "any-uid", -1, "0600", 0o600, true},
+		{"", "", -1, "0600", 0o600, true},
+		{"", "uid", 1000, "0600", 0, false},
+		{"", "any-uid", -1, "0600", 0, false},
+		{"", "mode", -1, "0600", 0, false},
+		{"s", "uid any-uid", 1000, "0600", 0, false},
+		{"s", "uid", -1, "0600", 0, false},
+		{"s", "mode", -1, "rw", 0, false},
+		{"s", "mode", -1, "1777", 0, false},
+	} {
+		set := map[string]bool{}
+		for _, f := range strings.Fields(c.set) {
+			set[f] = true
+		}
+		got, err := listenFlags(c.listen, set, c.uid, c.mode)
+		if (err == nil) != c.ok || got != c.want {
+			t.Errorf("%+v: %v, %v", c, got, err)
+		}
+	}
+}
+
+// TestListenMode: the socket takes the mode it is given.
+func TestListenMode(t *testing.T) {
+	dir := t.TempDir()
+	lg, err := newLogger(filepath.Join(dir, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []os.FileMode{0o600, 0o660} {
+		sock := filepath.Join(dir, mode.String()+".sock")
+		go listenOn(sock, &server.Server{}, lg, os.Getuid(), mode)
+		var fi os.FileInfo
+		for i := 0; i < 100; i++ {
+			if fi, err = os.Stat(sock); err == nil && fi.Mode().Perm() == mode {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err != nil || fi.Mode().Perm() != mode {
+			t.Errorf("socket %s: %v, %v", sock, fi, err)
+		}
+	}
+}
+
+// TestPassAnyUID: with uid -1 (-any-uid) a listener serves a session
+// that a listener for another uid refuses.
+func TestPassAnyUID(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "relay.sock")
+	lg, err := newLogger(filepath.Join(dir, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go listenOn(sock, &server.Server{}, lg, -1, 0o600)
+	for i := 0; i < 100; i++ {
+		if _, err := os.Stat(sock); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	inR, inW, _ := os.Pipe()
+	_, outW, _ := os.Pipe()
+	inW.Close()
+	if code := passOn(sock, "", inR, outW); code != 0 {
+		l, _ := os.ReadFile(filepath.Join(dir, "log"))
+		t.Errorf("a session with the check off: exit %d\n%s", code, l)
 	}
 }
