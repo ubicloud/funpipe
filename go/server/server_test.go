@@ -15,13 +15,13 @@ import (
 	"testing"
 	"time"
 
-	mux "github.com/ubicloud/funpipe/go/client"
+	"github.com/ubicloud/funpipe/go/client"
 )
 
 // pair serves s on one end of two pipes and returns a client on the other,
 // and a func that ends the tunnel from the client's side and returns what
 // Serve did.
-func pair(t *testing.T, s *Server) (*mux.Mux, func() error) {
+func pair(t *testing.T, s *Server) (*funpipe.Session, func() error) {
 	t.Helper()
 	cr, sw := io.Pipe()
 	sr, cw := io.Pipe()
@@ -31,7 +31,7 @@ func pair(t *testing.T, s *Server) (*mux.Mux, func() error) {
 		sw.Close()
 		res <- err
 	}()
-	m := mux.NewRW(cr, cw)
+	m := funpipe.NewSession(cr, cw)
 	var once sync.Once
 	var err error
 	stop := func() error {
@@ -380,7 +380,7 @@ func TestTooMany(t *testing.T) {
 	p := make(pipes, 1)
 	c := newEnds()
 	m, _ := pair(t, &Server{Dial: p.dial, Hook: c.hook})
-	var open []*mux.Stream
+	var open []*funpipe.Stream
 	for i := 0; i < maxStreams; i++ {
 		s, _ := m.Open([]byte("silent 1"))
 		p.next(t)

@@ -139,15 +139,15 @@ class TestServer(unittest.TestCase):
         # an upstream that will not read them. run() gets None from accept()
         # only once the reader has walked the streams.
         walked = threading.Event()
-        accept = funpipe.Mux.accept
+        accept = funpipe.Session.accept
 
-        def spy(mux):
-            s = accept(mux)
+        def spy(session):
+            s = accept(session)
             if s is None:
                 walked.set()
             return s
 
-        with mock.patch.object(funpipe.Mux, "accept", spy):
+        with mock.patch.object(funpipe.Session, "accept", spy):
             c = Client()
             c.send(SYN, 0, 1, b"dest 1")
             chunk = bytes(funpipe.MAX)

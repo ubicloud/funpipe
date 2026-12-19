@@ -1,4 +1,5 @@
-// Package mux: stream mux over one bidi byte-stream, client-only.
+// Package funpipe is the client: a session that multiplexes streams over
+// one bidi byte-stream.
 //
 // Flags: 1=FIN (DATA only). Receiver consumes N bytes -> sends WIN of N.
 // Wire: kind u8 flags u8 stream u32 length u16 payload
@@ -7,9 +8,9 @@
 // Client-only: this peer initiates streams; inbound OPENs are dropped.
 //
 // Errors: Read returns io.EOF only for a clean peer FIN. Unclean teardown
-// surfaces as ErrClosed (the Mux was closed under the stream) or
+// surfaces as ErrClosed (the Session was closed under the stream) or
 // ErrStreamClosed (the stream was closed locally), never as a clean EOF.
-package mux
+package funpipe
 
 import (
 	"encoding/binary"
@@ -21,12 +22,12 @@ import (
 // Sentinel errors. Defined here rather than borrowing io.ErrClosedPipe so
 // the package owns its error contract (callers errors.Is against these).
 var (
-	// ErrClosed is returned by Open after Mux.Close, and by Stream
+	// ErrClosed is returned by Open after Session.Close, and by Stream
 	// operations on streams the close tore down.
-	ErrClosed = errors.New("mux: closed")
+	ErrClosed = errors.New("funpipe: closed")
 	// ErrStreamClosed is returned by Stream operations after the
 	// stream's own Close.
-	ErrStreamClosed = errors.New("mux: stream closed")
+	ErrStreamClosed = errors.New("funpipe: stream closed")
 )
 
 const (
@@ -36,7 +37,7 @@ const (
 	initialWindow               = 256 * 1024
 )
 
-type Mux struct {
+type Session struct {
 	r         io.Reader
 	w         io.Writer
 	writeMu   sync.Mutex
@@ -45,15 +46,15 @@ type Mux struct {
 	nextID    uint32
 }
 
-func NewRW(r io.Reader, w io.Writer) *Mux {
-	m := &Mux{r: r, w: w, streams: map[uint32]*Stream{}, nextID: 1}
+func NewSession(r io.Reader, w io.Writer) *Session {
+	m := &Session{r: r, w: w, streams: map[uint32]*Stream{}, nextID: 1}
 	go m.readLoop()
 	return m
 }
 
 // Open initiates a stream; the OPEN frame carries the destination payload.
-// Returns ErrClosed if the mux is Closed (races a muxerDialer reconnect).
-func (m *Mux) Open(payload []byte) (*Stream, error) {
+// Returns ErrClosed if the session is Closed (races a muxerDialer reconnect).
+func (m *Session) Open(payload []byte) (*Stream, error) {
 	m.streamsMu.Lock()
 	if m.streams == nil {
 		m.streamsMu.Unlock()
@@ -68,7 +69,7 @@ func (m *Mux) Open(payload []byte) (*Stream, error) {
 }
 
 // Close nils the stream table and wakes every stream's blocked Read/Write.
-func (m *Mux) Close() error {
+func (m *Session) Close() error {
 	m.streamsMu.Lock()
 	streams := m.streams
 	m.streams = nil
@@ -85,7 +86,7 @@ func (m *Mux) Close() error {
 }
 
 // frame writes one header+payload under writeMu so concurrent senders interleave.
-func (m *Mux) frame(kind, flags uint8, id uint32, payload []byte) error {
+func (m *Session) frame(kind, flags uint8, id uint32, payload []byte) error {
 	buf := make([]byte, 8+len(payload))
 	buf[0], buf[1] = kind, flags
 	binary.BigEndian.PutUint32(buf[2:6], id)
@@ -98,7 +99,7 @@ func (m *Mux) frame(kind, flags uint8, id uint32, payload []byte) error {
 }
 
 // readLoop demuxes inbound frames to streams until the transport errors.
-func (m *Mux) readLoop() {
+func (m *Session) readLoop() {
 	defer m.Close()
 	hdr := make([]byte, 8)
 	for {
@@ -132,7 +133,7 @@ func (m *Mux) readLoop() {
 }
 
 type Stream struct {
-	mux        *Mux
+	session    *Session
 	id         uint32
 	mu         sync.Mutex
 	cond       *sync.Cond
@@ -142,8 +143,8 @@ type Stream struct {
 	sendWindow int64
 }
 
-func newStream(m *Mux, id uint32) *Stream {
-	s := &Stream{mux: m, id: id, sendWindow: initialWindow}
+func newStream(m *Session, id uint32) *Stream {
+	s := &Stream{session: m, id: id, sendWindow: initialWindow}
 	s.cond = sync.NewCond(&s.mu)
 	return s
 }
@@ -169,7 +170,7 @@ func (s *Stream) Read(p []byte) (int, error) {
 	s.mu.Unlock()
 	var d [4]byte
 	binary.BigEndian.PutUint32(d[:], uint32(n))
-	_ = s.mux.frame(kindWIN, 0, s.id, d[:])
+	_ = s.session.frame(kindWIN, 0, s.id, d[:])
 	return n, nil
 }
 
@@ -196,7 +197,7 @@ func (s *Stream) Write(p []byte) (int, error) {
 		}
 		s.sendWindow -= k
 		s.mu.Unlock()
-		if err := s.mux.frame(kindDATA, 0, s.id, p[total:total+int(k)]); err != nil {
+		if err := s.session.frame(kindDATA, 0, s.id, p[total:total+int(k)]); err != nil {
 			return total, err
 		}
 		total += int(k)
@@ -205,21 +206,21 @@ func (s *Stream) Write(p []byte) (int, error) {
 }
 
 // CloseWrite half-closes: FIN the peer but keep reading.
-func (s *Stream) CloseWrite() error { return s.mux.frame(kindDATA, flagFIN, s.id, nil) }
+func (s *Stream) CloseWrite() error { return s.session.frame(kindDATA, flagFIN, s.id, nil) }
 
 // Close FINs the peer, wakes any Read/Write, and drops the stream from the
 // table. CloseWrite alone leaves an io.Copy partner stuck on Read.
 func (s *Stream) Close() error {
-	err := s.mux.frame(kindDATA, flagFIN, s.id, nil)
+	err := s.session.frame(kindDATA, flagFIN, s.id, nil)
 	s.mu.Lock()
 	if s.closeErr == nil {
 		s.closeErr = ErrStreamClosed
 	}
 	s.cond.Broadcast()
 	s.mu.Unlock()
-	s.mux.streamsMu.Lock()
-	delete(s.mux.streams, s.id)
-	s.mux.streamsMu.Unlock()
+	s.session.streamsMu.Lock()
+	delete(s.session.streams, s.id)
+	s.session.streamsMu.Unlock()
 	return err
 }
 

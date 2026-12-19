@@ -1,0 +1,45 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  go:
+    runs-on: ubicloud-standard-2
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: go
+      - name: gofmt
+        working-directory: go
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: go vet
+        working-directory: go
+        run: go vet ./...
+      - name: go test
+        working-directory: go
+        run: go test -race ./...
+
+  python:
+    runs-on: ubicloud-standard-2
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: python
+      - name: unittest
+        working-directory: python/server
+        run: python -m unittest -v
+
+  ruby:
+    runs-on: ubicloud-standard-2
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: ruby
+      - name: syntax
+        run: ruby -wc ruby/client/funpipe.rb

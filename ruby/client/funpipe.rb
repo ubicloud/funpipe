@@ -1,19 +1,19 @@
 #
-# Ruby client for the mews mux protocol (see muxer.py).
+# Ruby client for the funpipe protocol.
 #
 # frozen_string_literal: true
 # Wire: type:u8 flags:u8 stream:u32-BE length:u16-BE  payload
 # Types: 0=SYN(payload=destination "host port") 1=DATA 2=WIN(u32 credit)
-#   (destination is space-separated, matching mews/muxer.py; bare IPv6
+#   (destination is space-separated, matching the servers; bare IPv6
 #   literals need no bracket disambiguation)
 # Flags: 1=FIN (DATA only)
 #
-# Mux::Session multiplexes many logical streams over a single byte transport
-# (e.g. one Net::SSH channel). Each Mux::Stream exposes a real Unix-socket
+# Funpipe::Session multiplexes many logical streams over a single byte transport
+# (e.g. one Net::SSH channel). Each Funpipe::Stream exposes a real Unix-socket
 # fd (Stream#fd); the framing happens in two threads behind it. Read/write
 # the fd like any IO; wrap it with OpenSSL::SSL::SSLSocket if you want TLS.
 #
-# Threading contract: Mux#feed is called from one thread (the SSH worker).
+# Threading contract: Funpipe::Session#feed is called from one thread (the SSH worker).
 # The transport's write may be called from that thread AND from each stream's
 # outbound thread; Session serializes those calls under its own write mutex.
 
@@ -22,13 +22,13 @@ require 'socket'
 
 
 
-module Mux
+module Funpipe
   HDR_FMT  = 'CCNn'
   HDR_LEN  = 8
   TYPE_SYN, TYPE_DATA, TYPE_WIN = 0, 1, 2
   FLAG_FIN = 1
-  # Protocol constants shared with muxer.py (MAX, INITIAL) and Go's
-  # internal/mux (maxFrame, initialWindow). Not negotiated on the wire, so
+  # Protocol constants shared with python/server (MAX, INITIAL) and
+  # go/client (maxFrame, initialWindow). Not negotiated on the wire, so
   # they only change in lockstep with the relay:
   #  - MAX_PAYLOAD must stay <= 0xFFFF (the length field is u16; 65536
   #    truncates to 0 and permanently desyncs the session).
@@ -48,8 +48,8 @@ module Mux
     # teardown in ensure.
     Closed = Class.new(IOError)
 
-    def initialize(mux, id)
-      @mux, @id = mux, id
+    def initialize(session, id)
+      @session, @id = session, id
       @swin = INITIAL_WINDOW
       @closed = false
       @smu, @scv = Mutex.new, ConditionVariable.new
@@ -82,13 +82,13 @@ module Mux
         loop { send_data(@inner.readpartial(MAX_PAYLOAD)) }
       rescue EOFError, IOError, SystemCallError
       ensure
-        @mux.send_frame(TYPE_DATA, FLAG_FIN, @id, '')
+        @session.send_frame(TYPE_DATA, FLAG_FIN, @id, '')
         @inner.close_write rescue nil
-        @mux.retire(self)
+        @session.retire(self)
       end
     end
 
-    # --- called by Mux::Session#dispatch in the SSH worker thread ---
+    # --- called by Funpipe::Session#dispatch in the SSH worker thread ---
 
     # Coalesce inbound credit: defer the WIN frame until accumulated
     # credit reaches a quarter-window. For Redfish-shaped traffic (small
@@ -103,7 +103,7 @@ module Mux
       @pending_credit ||= 0
       @pending_credit += bytes.bytesize
       if @pending_credit >= CREDIT_FLUSH
-        @mux.send_frame(TYPE_WIN, 0, @id, [@pending_credit].pack('N'))
+        @session.send_frame(TYPE_WIN, 0, @id, [@pending_credit].pack('N'))
         @pending_credit = 0
       end
       
@@ -122,7 +122,7 @@ module Mux
       # signal EOF to the user side. Outbound thread (and therefore
       # retire) only runs after user closes @fd.
       if @pending_credit && @pending_credit > 0
-        @mux.send_frame(TYPE_WIN, 0, @id, [@pending_credit].pack('N')) rescue nil
+        @session.send_frame(TYPE_WIN, 0, @id, [@pending_credit].pack('N')) rescue nil
         @pending_credit = 0
       end
       @inner.close_write rescue nil
@@ -155,7 +155,7 @@ module Mux
           t
         end
         chunk = data.byteslice(offset, take)
-        @mux.send_frame(TYPE_DATA, 0, @id, chunk)
+        @session.send_frame(TYPE_DATA, 0, @id, chunk)
         offset += chunk.bytesize
       end
     end
@@ -216,7 +216,7 @@ module Mux
       # The length field is u16; pack('n') silently truncates anything
       # larger (65536 -> 0), which desyncs the peer's parser forever.
       # Make that bug class a crash, not wire corruption.
-      raise ArgumentError, "mux frame payload #{payload.bytesize} > 0xFFFF" if payload.bytesize > 0xFFFF
+      raise ArgumentError, "funpipe frame payload #{payload.bytesize} > 0xFFFF" if payload.bytesize > 0xFFFF
       hdr = [type, flags, sid, payload.bytesize].pack(HDR_FMT)
       @write_mu.synchronize { @transport.write(hdr, payload) }
     rescue Errno::EPIPE, IOError
@@ -225,7 +225,7 @@ module Mux
     private
 
     def dispatch(type, flags, sid, payload)
-        #warn "[mux ←] type=#{type} flags=#{flags} sid=#{sid} len=#{payload.bytesize}"
+        #warn "[funpipe ←] type=#{type} flags=#{flags} sid=#{sid} len=#{payload.bytesize}"
 
       stream = @streams_mu.synchronize { @streams[sid] }
       # Late frame after the stream was retired (user closed @fd, peer's

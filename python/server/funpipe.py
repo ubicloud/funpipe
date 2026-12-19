@@ -3,7 +3,7 @@
 Implements the server half of the funpipe stream-multiplexing protocol: reads
 the wire format off a pair of fds, and for each stream a peer opens, dials the
 requested destination and splices bytes both ways until close. It is a library
-first -- Mux/Stream/serve/run take their fds and their dialer as arguments, so
+first -- Session/Stream/serve/run take their fds and their dialer as arguments, so
 the same code drives the CLI (run(0, 1) over an SSH session channel) and an
 embedding process (arbitrary fds, a custom dialer routing through a netns, a
 unix socket, or an allowlist). run() as a script entry point is just the
@@ -42,7 +42,7 @@ MAX, INITIAL = 32_768, 256 * 1024
 STREAMS_MAX = 64    # concurrent streams per tunnel; cap on threads + sockets + memory
 
 
-class Mux:
+class Session:
     def __init__(self, rfd, wfd):
         self.rfd, self.wfd = rfd, wfd
         self.wm = threading.Lock()
@@ -52,7 +52,7 @@ class Mux:
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
 
     def start(self):
-        # Separate from __init__ so a Mux can be constructed without touching
+        # Separate from __init__ so a Session can be constructed without touching
         # its fds (tests, embedding). Call once.
         self._reader.start()
         return self
@@ -127,8 +127,8 @@ class Mux:
 
 
 class Stream:
-    def __init__(self, mux, sid, dest):
-        self.mux, self.id, self.dest = mux, sid, dest
+    def __init__(self, session, sid, dest):
+        self.session, self.id, self.dest = session, sid, dest
         self.rq = queue.Queue()
         self.unread_bytes = 0
         self.swin = INITIAL
@@ -146,7 +146,7 @@ class Stream:
         # Decrement before sending WIN, or a prompt client trips the clamp.
         with self.cv:
             self.unread_bytes -= len(c)
-        self.mux.frame(WIN, 0, self.id, struct.pack("!I", len(c)))
+        self.session.frame(WIN, 0, self.id, struct.pack("!I", len(c)))
         return c
 
     def write(self, s):
@@ -162,11 +162,11 @@ class Stream:
                     raise BrokenPipeError(f"stream {self.id}: closed by client")
                 k = min(len(s) - o, self.swin, MAX)
                 self.swin -= k
-            self.mux.frame(DATA, 0, self.id, s[o : o + k])
+            self.session.frame(DATA, 0, self.id, s[o : o + k])
             o += k
 
     def close_write(self):
-        self.mux.frame(DATA, FIN, self.id)
+        self.session.frame(DATA, FIN, self.id)
 
     def shutdown(self):
         # serve() clears sock under sock_lock before it closes the socket,
@@ -220,13 +220,13 @@ def serve(stream, dial=_dial):
         sock = dial(host, port)
     except (OSError, ValueError, UnicodeDecodeError):
         stream.close_write()
-        stream.mux.retire(stream.id)
+        stream.session.retire(stream.id)
         return
     # The reader sets closed, then shuts sock down under sock_lock. Set
     # sock and read closed under the lock, so one of the two shuts it down.
     with stream.sock_lock:
         stream.sock = sock
-        closed = stream.mux.closed
+        closed = stream.session.closed
     if closed:
         stream.shutdown()
 
@@ -255,22 +255,22 @@ def serve(stream, dial=_dial):
     with stream.sock_lock:
         stream.sock = None
     sock.close()
-    stream.mux.retire(stream.id)
+    stream.session.retire(stream.id)
 
 
 def run(rfd, wfd, dial=_dial):
     # Library entry point: serve one tunnel over the given fds, blocking
     # until the read side EOFs, then joining every serve() thread so upstream
     # sockets are closed deterministically before we return (matters when
-    # embedded in a longer-lived process). Returns the Mux for inspection.
+    # embedded in a longer-lived process). Returns the Session for inspection.
     #
     # On EOF the reader's finally-block push(None)s and shuts down every live
     # stream, which unblocks each serve()'s s2c/c2s, so these joins are bounded
     # by in-flight upstream I/O, not indefinite. Threads stay daemon so a hung
     # upstream can't wedge interpreter shutdown.
-    mux = Mux(rfd, wfd).start()
+    session = Session(rfd, wfd).start()
     workers = []
-    while (s := mux.accept()) is not None:
+    while (s := session.accept()) is not None:
         t = threading.Thread(target=serve, args=(s, dial), daemon=True)
         t.start()
         # Prune finished threads so the list stays O(live streams), not
@@ -279,14 +279,14 @@ def run(rfd, wfd, dial=_dial):
         workers.append(t)
     for t in workers:
         t.join()
-    return mux
+    return session
 
 
 def main():
     run(0, 1)
 
 
-__all__ = ["Mux", "Stream", "serve", "run", "SYN", "DATA", "WIN", "FIN", "HDR"]
+__all__ = ["Session", "Stream", "serve", "run", "SYN", "DATA", "WIN", "FIN", "HDR"]
 
 if __name__ == "__main__":
     main()

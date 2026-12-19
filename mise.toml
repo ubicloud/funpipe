@@ -1,0 +1,10 @@
+# The tests run under these tools, here and in CI (.github/workflows/test.yml).
+[tools]
+go = "1.27.5"
+python = "3.15.3"
+ruby = "4.0.10"
+
+[settings]
+ruby.compile = false            # building from source takes minutes
+ruby.precompiled_url = "https://github.com/jdx/ruby/releases/download/{version}/ruby-{version}.{platform}.tar.gz"
+use_versions_host_track = false # else mise reports each install to mise-versions.jdx.dev
